@@ -11,9 +11,8 @@
 
 [package]
 edition = "2024"
-rust-version = "1.89"
-name = "ironrdp-connector"
-version = "0.10.0"
+name = "ironrdp-client"
+version = "0.1.0"
 authors = [
     "Devolutions Inc. <infos@devolutions.net>",
     "Teleport <goteleport.com>",
@@ -24,7 +23,7 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "State machines to drive an RDP connection sequence"
+description = "Portable RDP client engine without GPU acceleration"
 homepage = "https://github.com/Devolutions/IronRDP"
 readme = "README.md"
 keywords = [
@@ -40,52 +39,165 @@ repository = "https://github.com/Devolutions/IronRDP"
 resolver = "2"
 
 [features]
+all = [
+    "sound",
+    "clipboard",
+    "rdpdr",
+    "smartcard",
+    "gateway",
+    "dvc-pipe-proxy",
+    "dvc-com-plugin",
+]
+clipboard = [
+    "dep:ironrdp-cliprdr",
+    "dep:ironrdp-cliprdr-native",
+]
 default = []
-qoi = ["ironrdp-pdu/qoi"]
-qoiz = ["ironrdp-pdu/qoiz"]
+dvc-com-plugin = ["dep:ironrdp-dvc-com-plugin"]
+dvc-pipe-proxy = ["dep:ironrdp-dvc-pipe-proxy"]
+gateway = ["dep:ironrdp-mstsgu"]
+native-tls = [
+    "ironrdp-tls/native-tls",
+    "tokio-tungstenite/native-tls",
+    "ironrdp-mstsgu?/native-tls",
+]
+qoi = [
+    "ironrdp-connector/qoi",
+    "ironrdp-session/qoi",
+]
+qoiz = [
+    "ironrdp-connector/qoiz",
+    "ironrdp-session/qoiz",
+]
+rdpdr = ["dep:ironrdp-rdpdr"]
+rustls = [
+    "ironrdp-tls/rustls",
+    "tokio-tungstenite/rustls-tls-native-roots",
+    "ironrdp-mstsgu?/rustls",
+]
+smartcard = ["rdpdr"]
+sound = [
+    "dep:ironrdp-rdpsnd",
+    "dep:ironrdp-rdpsnd-native",
+]
 
 [lib]
-name = "ironrdp_connector"
+name = "ironrdp_client"
 path = "src/lib.rs"
 test = false
 doctest = false
 
+[dependencies.anyhow]
+version = "1"
+
+[dependencies.futures-util]
+version = "0.3"
+features = ["sink"]
+
+[dependencies.ironrdp-cfg]
+version = "0.1"
+
+[dependencies.ironrdp-cliprdr]
+version = "0.7"
+optional = true
+
+[dependencies.ironrdp-cliprdr-native]
+version = "0.7"
+optional = true
+
+[dependencies.ironrdp-connector]
+version = "0.10"
+
 [dependencies.ironrdp-core]
 version = "0.2"
+features = ["alloc"]
 
-[dependencies.ironrdp-error]
-version = "0.2"
+[dependencies.ironrdp-displaycontrol]
+version = "0.8"
+
+[dependencies.ironrdp-dvc]
+version = "0.8"
+
+[dependencies.ironrdp-dvc-pipe-proxy]
+version = "0.5"
+optional = true
+
+[dependencies.ironrdp-echo]
+version = "0.4"
+
+[dependencies.ironrdp-graphics]
+version = "0.9"
+
+[dependencies.ironrdp-mstsgu]
+version = "0.0.1"
+optional = true
 
 [dependencies.ironrdp-pdu]
 version = "0.9"
-features = ["std"]
+
+[dependencies.ironrdp-propertyset]
+version = "0.1"
+
+[dependencies.ironrdp-rdcleanpath]
+version = "0.2"
+
+[dependencies.ironrdp-rdpdr]
+version = "0.7"
+optional = true
+
+[dependencies.ironrdp-rdpsnd]
+version = "0.9"
+optional = true
+
+[dependencies.ironrdp-rdpsnd-native]
+version = "0.7"
+optional = true
+
+[dependencies.ironrdp-session]
+version = "0.11"
 
 [dependencies.ironrdp-svc]
 version = "0.8"
 
-[dependencies.picky]
-version = "=7.0.0-rc.25"
+[dependencies.ironrdp-tls]
+version = "0.2"
 
-[dependencies.picky-asn1-der]
-version = "0.5"
+[dependencies.ironrdp-tokio]
+version = "0.10"
+features = ["reqwest"]
 
-[dependencies.picky-asn1-x509]
-version = "0.15"
+[dependencies.smallvec]
+version = "1.15"
 
-[dependencies.rand]
-version = "0.9"
-features = ["std"]
+[dependencies.tokio]
+version = "1"
+features = [
+    "macros",
+    "net",
+    "io-util",
+    "sync",
+    "rt",
+    "time",
+]
 
-[dependencies.sspi]
-version = "=0.21.0"
-features = ["scard"]
+[dependencies.tokio-tungstenite]
+version = "0.29"
 
 [dependencies.tracing]
 version = "0.1"
 features = ["log"]
 
 [dependencies.url]
-version = "2.5"
+version = "2"
+
+[dependencies.x509-cert]
+version = "0.2"
+features = ["std"]
+default-features = false
+
+[target."cfg(windows)".dependencies.ironrdp-dvc-com-plugin]
+version = "0.1"
+optional = true
 
 [lints.clippy]
 alloc_instead_of_core = "warn"
