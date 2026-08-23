@@ -1,10 +1,9 @@
 [package]
-name = "ironrdp-tls"
-version = "0.2.2"
+name = "ironrdp-client"
+version = "0.1.0"
 readme = "README.md"
-description = "TLS boilerplate common with most IronRDP clients"
+description = "Portable RDP client engine without GPU acceleration"
 edition.workspace = true
-rust-version = "1.89"
 license.workspace = true
 homepage.workspace = true
 repository.workspace = true
@@ -17,26 +16,84 @@ doctest = false
 test = false
 
 [features]
-default = [] # No default feature, the user must choose a TLS backend by enabling the appropriate feature.
-# The rustls backend. `rustls` keeps using the aws-lc-rs crypto provider (unchanged
-# default); the crypto provider is otherwise selectable so downstream crates are not
-# forced onto a specific one.
-rustls = ["rustls-aws-lc-rs"]
-rustls-aws-lc-rs = ["rustls-no-provider", "tokio-rustls/aws_lc_rs"]
-rustls-ring = ["rustls-no-provider", "tokio-rustls/ring"]
-# rustls backend without a bundled crypto provider: the downstream must install a
-# rustls CryptoProvider as the process default before opening a connection, otherwise
-# building the client configuration panics.
-rustls-no-provider = ["dep:tokio-rustls", "dep:x509-cert", "tokio/io-util", "tokio-rustls/logging", "tokio-rustls/tls12"]
-native-tls = ["dep:tokio-native-tls", "dep:x509-cert", "tokio/io-util"]
-stub = []
+default = []
+
+rustls = [
+    "ironrdp-tls/rustls",
+    "tokio-tungstenite/rustls-tls-native-roots",
+    "ironrdp-mstsgu?/rustls",
+]
+
+native-tls = [
+    "ironrdp-tls/native-tls",
+    "tokio-tungstenite/native-tls",
+    "ironrdp-mstsgu?/native-tls",
+]
+
+sound = ["dep:ironrdp-rdpsnd", "dep:ironrdp-rdpsnd-native"]
+clipboard = ["dep:ironrdp-cliprdr", "dep:ironrdp-cliprdr-native"]
+rdpdr = ["dep:ironrdp-rdpdr"]
+smartcard = ["rdpdr"]
+gateway = ["dep:ironrdp-mstsgu"]
+qoi = ["ironrdp-connector/qoi", "ironrdp-session/qoi"]
+qoiz = ["ironrdp-connector/qoiz", "ironrdp-session/qoiz"]
+dvc-pipe-proxy = ["dep:ironrdp-dvc-pipe-proxy"]
+dvc-com-plugin = ["dep:ironrdp-dvc-com-plugin"]
+
+all = [
+    "sound",
+    "clipboard",
+    "rdpdr",
+    "smartcard",
+    "gateway",
+    "dvc-pipe-proxy",
+    "dvc-com-plugin",
+]
 
 [dependencies]
-tokio = { version = "1.52" }
-x509-cert = { version = "0.2", default-features = false, features = ["std"], optional = true } # public
-tokio-native-tls = { version = "0.3", optional = true } # public
-tokio-rustls = { version = "0.26", default-features = false, optional = true } # public
+# Protocols (core features always on)
+ironrdp-core = { path = "../ironrdp-core", version = "0.2", features = ["alloc"] }
+ironrdp-pdu = { path = "../ironrdp-pdu", version = "0.9" } # public
+ironrdp-svc = { path = "../ironrdp-svc", version = "0.8" } # public
+ironrdp-dvc = { path = "../ironrdp-dvc", version = "0.8" } # public
+ironrdp-connector = { path = "../ironrdp-connector", version = "0.10" } # public
+ironrdp-session = { path = "../ironrdp-session", version = "0.11" } # public
+ironrdp-graphics = { path = "../ironrdp-graphics", version = "0.9" } # public
+ironrdp-displaycontrol = { path = "../ironrdp-displaycontrol", version = "0.8" }
+ironrdp-echo = { path = "../ironrdp-echo", version = "0.4" }
+ironrdp-tls = { path = "../ironrdp-tls", version = "0.2" }
+ironrdp-tokio = { path = "../ironrdp-tokio", version = "0.10", features = ["reqwest"] }
+ironrdp-rdcleanpath = { path = "../ironrdp-rdcleanpath", version = "0.2" }
+ironrdp-cfg = { path = "../ironrdp-cfg", version = "0.1" }
+ironrdp-propertyset = { path = "../ironrdp-propertyset", version = "0.1" } # public
+
+# Optional protocol crates (activated by features above)
+ironrdp-cliprdr = { path = "../ironrdp-cliprdr", version = "0.7", optional = true } # public
+ironrdp-rdpdr = { path = "../ironrdp-rdpdr", version = "0.7", optional = true }
+ironrdp-rdpsnd = { path = "../ironrdp-rdpsnd", version = "0.9", optional = true }
+
+# Optional backend crates (activated by features above)
+ironrdp-rdpsnd-native = { path = "../ironrdp-rdpsnd-native", version = "0.7", optional = true }
+ironrdp-cliprdr-native = { path = "../ironrdp-cliprdr-native", version = "0.7", optional = true }
+ironrdp-mstsgu = { path = "../ironrdp-mstsgu", version = "0.0.1", optional = true }
+ironrdp-dvc-pipe-proxy = { path = "../ironrdp-dvc-pipe-proxy", version = "0.5", optional = true }
+
+# Logging
+tracing = { version = "0.1", features = ["log"] }
+
+# Async, futures
+tokio = { version = "1", features = ["macros", "net", "io-util", "sync", "rt", "time"] }
+tokio-tungstenite = "0.29"
+futures-util = { version = "0.3", features = ["sink"] }
+
+# Utils
+anyhow = "1"
+smallvec = "1.15"
+url = "2"
+x509-cert = { version = "0.2", default-features = false, features = ["std"] }
+
+[target.'cfg(windows)'.dependencies]
+ironrdp-dvc-com-plugin = { path = "../ironrdp-dvc-com-plugin", version = "0.1", optional = true }
 
 [lints]
 workspace = true
-
