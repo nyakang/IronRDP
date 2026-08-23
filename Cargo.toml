@@ -12,8 +12,8 @@
 [package]
 edition = "2024"
 rust-version = "1.89"
-name = "ironrdp-connector"
-version = "0.10.0"
+name = "ironrdp-tls"
+version = "0.2.2"
 authors = [
     "Devolutions Inc. <infos@devolutions.net>",
     "Teleport <goteleport.com>",
@@ -24,7 +24,7 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "State machines to drive an RDP connection sequence"
+description = "TLS boilerplate common with most IronRDP clients"
 homepage = "https://github.com/Devolutions/IronRDP"
 readme = "README.md"
 keywords = [
@@ -41,51 +41,52 @@ resolver = "2"
 
 [features]
 default = []
-qoi = ["ironrdp-pdu/qoi"]
-qoiz = ["ironrdp-pdu/qoiz"]
+native-tls = [
+    "dep:tokio-native-tls",
+    "dep:x509-cert",
+    "tokio/io-util",
+]
+rustls = ["rustls-aws-lc-rs"]
+rustls-aws-lc-rs = [
+    "rustls-no-provider",
+    "tokio-rustls/aws_lc_rs",
+]
+rustls-no-provider = [
+    "dep:tokio-rustls",
+    "dep:x509-cert",
+    "tokio/io-util",
+    "tokio-rustls/logging",
+    "tokio-rustls/tls12",
+]
+rustls-ring = [
+    "rustls-no-provider",
+    "tokio-rustls/ring",
+]
+stub = []
 
 [lib]
-name = "ironrdp_connector"
+name = "ironrdp_tls"
 path = "src/lib.rs"
 test = false
 doctest = false
 
-[dependencies.ironrdp-core]
+[dependencies.tokio]
+version = "1.52"
+
+[dependencies.tokio-native-tls]
+version = "0.3"
+optional = true
+
+[dependencies.tokio-rustls]
+version = "0.26"
+optional = true
+default-features = false
+
+[dependencies.x509-cert]
 version = "0.2"
-
-[dependencies.ironrdp-error]
-version = "0.2"
-
-[dependencies.ironrdp-pdu]
-version = "0.9"
 features = ["std"]
-
-[dependencies.ironrdp-svc]
-version = "0.8"
-
-[dependencies.picky]
-version = "=7.0.0-rc.25"
-
-[dependencies.picky-asn1-der]
-version = "0.5"
-
-[dependencies.picky-asn1-x509]
-version = "0.15"
-
-[dependencies.rand]
-version = "0.9"
-features = ["std"]
-
-[dependencies.sspi]
-version = "=0.21.0"
-features = ["scard"]
-
-[dependencies.tracing]
-version = "0.1"
-features = ["log"]
-
-[dependencies.url]
-version = "2.5"
+optional = true
+default-features = false
 
 [lints.clippy]
 alloc_instead_of_core = "warn"
