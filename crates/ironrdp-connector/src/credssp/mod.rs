@@ -1,6 +1,6 @@
 use ironrdp_core::{WriteBuf, other_err};
 use ironrdp_pdu::{PduHint, nego};
-use picky_asn1_x509::{Certificate, ExtensionView, GeneralName, oids};
+use picky_asn1_x509::oids;
 use picky_krb::gss_api::{ApplicationTag0, GssApiNegInit, MechType, NegTokenTarg1};
 use sspi::credssp::{self, ClientState, CredSspClient};
 use sspi::generator::{Generator, NetworkRequest};
@@ -570,27 +570,6 @@ impl CredsspSequence {
 
 fn is_kerberos_mechanism(mechanism: &MechType) -> bool {
     mechanism.0 == oids::krb5() || mechanism.0 == oids::ms_krb5() || mechanism.0 == oids::iakerb5()
-}
-
-fn extract_user_name(cert: &Certificate) -> Option<String> {
-    cert.tbs_certificate.subject.find_common_name().map(ToString::to_string)
-}
-
-#[expect(dead_code, reason = "kept for restoring the smart card credential path")]
-fn extract_user_principal_name(cert: &Certificate) -> Option<String> {
-    cert.extensions()
-        .iter()
-        .find(|ext| ext.extn_id().0 == oids::subject_alternative_name())
-        .iter()
-        .flat_map(|ext| match ext.extn_value() {
-            ExtensionView::SubjectAltName(names) => names.0,
-            _ => vec![],
-        })
-        .find_map(|name| match name {
-            GeneralName::OtherName(name) if name.type_id.0 == oids::user_principal_name() => Some(name.value),
-            _ => None,
-        })
-        .and_then(|asn1| picky_asn1_der::from_bytes(&asn1.0.0).ok())
 }
 
 fn write_credssp_request(ts_request: credssp::TsRequest, output: &mut WriteBuf) -> ConnectorResult<usize> {
