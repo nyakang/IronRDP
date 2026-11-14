@@ -117,7 +117,7 @@ tokio = { version = "1.52", features = ["macros", "rt", "io-util"] }
 tokio-socks = "0.5.3"
 uuid = { version = "1", features = ["v4"] } # public, exposed by RpcSyntaxIdentifier
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }
-picky = { version = "=7.0.0-rc.31", optional = true }
+picky = { version = "=7.0.1", optional = true }
 picky-asn1-der = { version = "0.5.7", optional = true }
 picky-asn1-x509 = { version = "0.16", optional = true }
 # Not used directly: floors that `sspi` 0.24.0 requires too low.
