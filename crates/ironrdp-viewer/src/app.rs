@@ -1184,7 +1184,7 @@ impl RpcApp {
             }
             // Only produced when the client is built with `.with_desktop_updates()`, which the
             // viewer does not opt into: it always presents full-frame `Image` snapshots instead.
-            RdpOutputEvent::DesktopUpdate(_) => {}
+            RdpOutputEvent::DesktopUpdate(_) | RdpOutputEvent::DesktopUpdateComplete => {}
             #[cfg(feature = "teams")]
             RdpOutputEvent::TeamsVideo(event) => {
                 trace!(?event, "Teams call video");
