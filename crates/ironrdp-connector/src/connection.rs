@@ -189,6 +189,8 @@ pub struct ConnectionResult {
     pub selected_protocol: nego::SecurityProtocol,
     /// Whether the completed CredSSP exchange authenticated with Kerberos.
     pub kerberos_authenticated: bool,
+    /// Ordered session notifications received before activation completed.
+    pub pending_session_info: crate::connection_activation::PendingSessionInfo,
     pub io_channel_id: u16,
     pub user_channel_id: u16,
     /// MCS channel ID of the message channel, when one was negotiated.
@@ -2551,6 +2553,7 @@ impl Sequence for ClientConnector {
                                 result: ConnectionResult {
                                     selected_protocol: self.selected_protocol,
                                     kerberos_authenticated: self.kerberos_authenticated,
+                                    pending_session_info: connection_activation.take_session_info(),
                                     io_channel_id: connection_activation.io_channel_id(),
                                     user_channel_id: connection_activation.user_channel_id(),
                                     message_channel_id: self.message_channel_id,
