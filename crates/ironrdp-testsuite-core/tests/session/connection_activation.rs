@@ -575,8 +575,11 @@ fn output_pdus_during_finalization_are_ignored_until_font_map() {
         .unwrap();
     advance_to_finalization_responses(&mut sequence);
 
-    for pdu_type in [0x02u8, 0x1b, 0x22, 0x36] {
-        // 0x02 = Update, 0x1b = Pointer, 0x22 = PlaySound, 0x36 = StatusInfo.
+    for pdu_type in [0x02u8, 0x1b, 0x22, 0x36, 0x23, 0x24, 0x38, 0x2b] {
+        // 0x02 = Update, 0x1b = Pointer, 0x22 = PlaySound, 0x36 = StatusInfo,
+        // 0x23 = SuppressOutput, 0x24 = ShutdownRequest, 0x38 = FrameAcknowledge,
+        // 0x2b = BitmapCachePersistentList. All are informational at this
+        // point and must be ignored, even when not explicitly whitelisted.
         let frame = encode_raw_server_data(pdu_type, &[0x00; 8]);
         let written = sequence.step(&frame, None, &mut WriteBuf::new()).unwrap();
         assert_eq!(written, Written::Nothing);

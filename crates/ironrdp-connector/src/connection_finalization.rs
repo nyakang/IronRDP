@@ -277,7 +277,19 @@ impl Sequence for ConnectionFinalizationSequence {
 
                             ConnectionFinalizationState::Finished
                         }
-                        _ => return Err(general_err!("unexpected server message")),
+                        pdu => {
+                            // The client has already sent the Font List PDU, so
+                            // every server PDU at this point is informational
+                            // and requires no action to complete the
+                            // finalization sequence. Real-world servers (e.g.
+                            // xrdp) interleave arbitrary output and auxiliary
+                            // PDUs here, especially right after a Deactivate
+                            // All PDU emitted for a dynamic desktop resize;
+                            // aborting the whole session on them is neither
+                            // required by the protocol nor interoperable.
+                            warn!(pdu = pdu.as_short_name(), "Ignoring unexpected PDU during connection finalization");
+                            ConnectionFinalizationState::WaitForResponse
+                        }
                     };
 
                     (Written::Nothing, next_state)
