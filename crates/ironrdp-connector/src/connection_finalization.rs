@@ -3,7 +3,7 @@ use core::mem;
 use ironrdp_core::WriteBuf;
 use ironrdp_pdu::PduHint;
 use ironrdp_pdu::rdp::capability_sets::SERVER_CHANNEL_ID;
-use ironrdp_pdu::rdp::headers::ShareDataPdu;
+use ironrdp_pdu::rdp::headers::{ShareDataPdu, ShareDataPduType};
 use ironrdp_pdu::rdp::{finalization_messages, server_error_info};
 use tracing::{debug, warn};
 
@@ -245,6 +245,26 @@ impl Sequence for ConnectionFinalizationSequence {
                         }
                         ShareDataPdu::StatusInfoPdu(data) => {
                             log_server_status(&data);
+                            ConnectionFinalizationState::WaitForResponse
+                        }
+                        ShareDataPdu::Update(_)
+                        | ShareDataPdu::Pointer(_)
+                        | ShareDataPdu::PlaySound(_)
+                        | ShareDataPdu::Compressed {
+                            pdu_type: ShareDataPduType::Update
+                            | ShareDataPduType::Pointer
+                            | ShareDataPduType::PlaySound,
+                            ..
+                        } => {
+                            // Some servers (e.g. xrdp) start sending graphics
+                            // and auxiliary output before the Font Map PDU
+                            // completes the finalization sequence, which is
+                            // especially visible right after a Deactivate All
+                            // PDU (dynamic desktop resize). The graphical
+                            // output is superseded by a full redraw once the
+                            // reactivation finishes, so discard it and keep
+                            // waiting for the remaining finalization PDUs.
+                            debug!("Ignoring output PDU during connection finalization");
                             ConnectionFinalizationState::WaitForResponse
                         }
                         ShareDataPdu::FontMap(_) => {

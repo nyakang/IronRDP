@@ -558,8 +558,49 @@ fn drawing_orders_have_no_color_depth_unless_enabled() {
 }
 
 #[test]
-fn demand_active_after_deactivate_all_transitions_to_connection_finalization() {
-    let config = test_config();
+fn output_pdus_during_finalization_are_ignored_until_font_map() {
+    // Oracle: servers such as xrdp stream graphics and auxiliary output right
+    // after the Confirm Active PDU, before the Font Map PDU completes the
+    // finalization (notably during resize-driven Deactivation-Reactivation).
+    // These output PDUs must be discarded without failing the sequence, and
+    // the Font Map must still be able to complete activation afterwards.
+    let mut sequence = ConnectionActivationSequence::new(test_config(), IO_CHANNEL_ID, USER_CHANNEL_ID);
+
+    sequence
+        .step(
+            &encode_server_share_control(ShareControlPdu::ServerDemandActive(SERVER_DEMAND_ACTIVE.clone())),
+            None,
+            &mut WriteBuf::new(),
+        )
+        .unwrap();
+    advance_to_finalization_responses(&mut sequence);
+
+    for pdu_type in [0x02u8, 0x1b, 0x22, 0x36] {
+        // 0x02 = Update, 0x1b = Pointer, 0x22 = PlaySound, 0x36 = StatusInfo.
+        let frame = encode_raw_server_data(pdu_type, &[0x00; 8]);
+        let written = sequence.step(&frame, None, &mut WriteBuf::new()).unwrap();
+        assert_eq!(written, Written::Nothing);
+        assert!(
+            matches!(
+                sequence.connection_activation_state(),
+                ConnectionActivationState::ConnectionFinalization { .. }
+            ),
+            "state should remain ConnectionFinalization while ignoring output PDUs"
+        );
+    }
+
+    finish_activation(&mut sequence);
+    assert!(
+        matches!(
+            sequence.connection_activation_state(),
+            ConnectionActivationState::Finalized { .. }
+        ),
+        "Font Map should complete the sequence after ignored output PDUs"
+    );
+}
+
+#[test]
+fn demand_active_after_deactivate_all_transitions_to_connection_finalization() {    let config = test_config();
     let mut seq = ConnectionActivationSequence::new(config, IO_CHANNEL_ID, USER_CHANNEL_ID);
     let mut output = WriteBuf::new();
 
@@ -1286,6 +1327,32 @@ fn encode_server_data(pdu: ShareDataPdu) -> Vec<u8> {
         compression_flags: CompressionFlags::empty(),
         compression_type: CompressionType::K8,
     }))
+}
+
+/// Encode a server-to-client Share Data PDU frame with a raw body, bypassing
+/// `ShareDataPdu` encoding (the Update/Pointer/PlaySound/StatusInfo variants
+/// are decode-only and carry the raw remainder of the body).
+fn encode_raw_server_data(pdu_type: u8, body: &[u8]) -> Vec<u8> {
+    let total_length = (18 + body.len()) as u16;
+    let mut user_data = Vec::with_capacity(18 + body.len());
+    user_data.extend_from_slice(&total_length.to_le_bytes());
+    user_data.extend_from_slice(&0x0017u16.to_le_bytes()); // Data PDU
+    user_data.extend_from_slice(&USER_CHANNEL_ID.to_le_bytes());
+    user_data.extend_from_slice(&SHARE_ID.to_le_bytes());
+    user_data.push(0x00); // pad1
+    user_data.push(0x04); // streamId: Medium
+    user_data.extend_from_slice(&(body.len() as u16).to_le_bytes());
+    user_data.push(pdu_type);
+    user_data.push(0x00); // compressedType
+    user_data.extend_from_slice(&0u16.to_le_bytes()); // compressedLength
+    user_data.extend_from_slice(body);
+
+    let indication = McsMessage::SendDataIndication(SendDataIndication {
+        initiator_id: USER_CHANNEL_ID,
+        channel_id: IO_CHANNEL_ID,
+        user_data: Cow::Owned(user_data),
+    });
+    encode_vec(&X224(indication)).unwrap()
 }
 
 fn advance_to_finalization_responses(sequence: &mut ConnectionActivationSequence) {
