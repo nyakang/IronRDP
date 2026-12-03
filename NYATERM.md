@@ -498,3 +498,29 @@ cancellation, closed consumers and existing drop policies. The NyaTerm helper
 using this local fork passed 108 unit and 12 lifecycle tests, including lease
 retention through buffered stdout flush and write failure. Live Windows/macOS
 sessions and GPU/display performance were not measured in this environment.
+
+
+## Responsive active loop under display backpressure
+
+For byte-budgeted desktop submissions with separate cursor presentation, the
+active session retains only pending region geometry and publishes each stripe
+when its output slot and pixel lease are available. Server TCP/UDP processing
+and deferred video composition pause while those regions reference the retained
+framebuffer; keyboard/mouse input, resize requests, timers and close signals
+continue. Requested full refreshes coalesce behind the current submission.
+Graceful shutdown abandons unfinished display geometry so the server's shutdown
+acknowledgement can still be read. Software-cursor and unbudgeted callers retain
+the existing synchronous submission path.
+
+Linux validation: `cargo test -p ironrdp-client --lib --features
+rustls,clipboard,udp,rdpdr --locked` passed 67 tests. A synthetic active session
+holds the entire pixel budget while sending a key release, then independently
+checks immediate close and graceful close with server EOF. Existing submission,
+reactivation and resize tests pass, as does the 8192-by-8192 whole-row stripe
+geometry check. The downstream helper passed 108 unit and 12 lifecycle tests.
+Live multi-transport server behavior and Windows/macOS presentation remain
+unmeasured here; no wire, helper IPC, settings or credential contracts change.
+
+`cargo clippy -p ironrdp-client --all-targets --features
+rustls,clipboard,udp,rdpdr --locked` passed with existing MSRV, unused-self and
+unrelated large-future warnings. Changed-file formatting and diff checks passed.

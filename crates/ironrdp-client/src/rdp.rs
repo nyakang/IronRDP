@@ -6213,6 +6213,54 @@ async fn send_desktop_updates(
     Ok(true)
 }
 
+/// A submission retains geometry, not another framebuffer, while output capacity is unavailable.
+/// INVARIANT: Server graphics and video composition do not mutate the image until completion.
+struct PendingDesktopSubmission {
+    width: NonZeroU16,
+    height: NonZeroU16,
+    regions: std::collections::VecDeque<InclusiveRectangle>,
+    complete: bool,
+}
+
+impl PendingDesktopSubmission {
+    fn new(image: &DecodedImage, regions: &[InclusiveRectangle], max_bytes: usize) -> SessionResult<Self> {
+        let width = NonZeroU16::new(image.width()).ok_or_else(|| ironrdp_session::general_err!("width is zero"))?;
+        let height = NonZeroU16::new(image.height()).ok_or_else(|| ironrdp_session::general_err!("height is zero"))?;
+        let regions = desktop_submission_regions_with_limit(width, height, regions, max_bytes)?;
+        Ok(Self {
+            width,
+            height,
+            complete: !regions.is_empty(),
+            regions: regions.into(),
+        })
+    }
+
+    fn next_bytes(&self) -> usize {
+        self.regions.front().map_or(0, |region| {
+            usize::from(region.right - region.left + 1) * usize::from(region.bottom - region.top + 1) * 4
+        })
+    }
+
+    fn publish(
+        &mut self,
+        image: &DecodedImage,
+        permit: crate::output_channel::DesktopOutputPermit,
+    ) -> SessionResult<()> {
+        if let Some(region) = self.regions.pop_front() {
+            let update = pack_desktop_update(image, self.width, self.height, region)?;
+            permit.send(RdpOutputEvent::DesktopUpdate(update));
+        } else if self.complete {
+            permit.send(RdpOutputEvent::DesktopUpdateComplete);
+            self.complete = false;
+        }
+        Ok(())
+    }
+
+    fn done(&self) -> bool {
+        self.regions.is_empty() && !self.complete
+    }
+}
+
 fn full_desktop_region(width: NonZeroU16, height: NonZeroU16) -> InclusiveRectangle {
     InclusiveRectangle {
         left: 0,
@@ -6268,6 +6316,13 @@ async fn active_session(
     // The monitor layout last asked for while the monitor configuration channel was closed.
     #[cfg(feature = "rdsext")]
     let mut pending_layout = crate::rdsext::PendingLayout::default();
+    // Software pointer painting changes the retained image during input handling.
+    // Keep its legacy delivery semantics; embedders using separate cursors can service input while waiting.
+    let responsive_desktop_output = desktop_update_boundaries
+        && output_event_sender.has_pixel_budget()
+        && !connection_result.pointer_software_rendering;
+    let mut pending_desktop: Option<PendingDesktopSubmission> = None;
+    let mut pending_full_refresh = false;
 
     // We retain the factory to drive the Deactivation-Reactivation Sequence locally.
     let activation_factory = connection_result.activation_factory;
@@ -6366,6 +6421,22 @@ async fn active_session(
     let mut media_redirection = crate::media_redirection::MediaRedirection::default();
 
     let disconnect_reason = 'outer: loop {
+        if graceful_shutdown_sent {
+            // Discard the unfinished submission so the server's shutdown acknowledgement can be read.
+            pending_desktop = None;
+            pending_full_refresh = false;
+        }
+        if pending_desktop.is_none() && pending_full_refresh {
+            pending_full_refresh = false;
+            let width = NonZeroU16::new(image.width()).ok_or_else(|| ironrdp_session::general_err!("width is zero"))?;
+            let height =
+                NonZeroU16::new(image.height()).ok_or_else(|| ironrdp_session::general_err!("height is zero"))?;
+            pending_desktop = Some(PendingDesktopSubmission::new(
+                &image,
+                &[full_desktop_region(width, height)],
+                output_event_sender.desktop_chunk_bytes(),
+            )?);
+        }
         let shutting_down = graceful_shutdown_sent && initial_outputs.is_none();
         let framebuffer_size = (image.width(), image.height());
         let resize_deadline = resize_queue.deadline();
@@ -6425,7 +6496,10 @@ async fn active_session(
                 core::future::pending::<core::convert::Infallible>().await
             }
         };
-        let buffered_udp_iteration = if initial_outputs.is_none() && active_stage.reliable_udp_dvc_tunnel_in_use() {
+        let buffered_udp_iteration = if pending_desktop.is_none()
+            && initial_outputs.is_none()
+            && active_stage.reliable_udp_dvc_tunnel_in_use()
+        {
             match pending_udp_payload.take() {
                 Some(payload) => Some(ActiveSessionIteration::tunnel(
                     SoftSyncTunnelType::RELIABLE_UDP,
@@ -6512,7 +6586,23 @@ async fn active_session(
                     };
                     ActiveSessionIteration::outputs(outputs)
                 }
-                frame = reader.read_pdu(), if !defer_read => {
+                permit = async {
+                    match &pending_desktop {
+                        Some(submission) => output_event_sender.reserve_desktop_output(submission.next_bytes()).await,
+                        None => core::future::pending().await,
+                    }
+                }, if pending_desktop.is_some() => {
+                    let Some(permit) = permit else {
+                        return Ok(RdpControlFlow::TerminatedGracefully(GracefulDisconnectReason::UserInitiated));
+                    };
+                    let submission = pending_desktop.as_mut().expect("pending submission owns the reservation");
+                    submission.publish(&image, permit)?;
+                    if submission.done() {
+                        pending_desktop = None;
+                    }
+                    ActiveSessionIteration::outputs(Vec::new())
+                }
+                frame = reader.read_pdu(), if !defer_read && pending_desktop.is_none() => {
                     let (action, payload) = match frame {
                         Ok(frame) => frame,
                         Err(error)
@@ -6561,7 +6651,7 @@ async fn active_session(
                     {
                         core::future::pending::<Option<Vec<u8>>>().await
                     }
-                }, if !defer_read => {
+                }, if !defer_read && pending_desktop.is_none() => {
                     match udp_payload {
                     None => {
                         if active_stage.reliable_udp_dvc_tunnel_in_use() {
@@ -6734,7 +6824,9 @@ async fn active_session(
                         }
                     }
                     RdpInputEvent::RequestFullFrame => {
-                        if desktop_update_enabled {
+                        if responsive_desktop_output {
+                            pending_full_refresh = true;
+                        } else if desktop_update_enabled {
                             let width = NonZeroU16::new(image.width())
                                 .ok_or_else(|| ironrdp_session::general_err!("width is zero"))?;
                             let height = NonZeroU16::new(image.height())
@@ -7128,7 +7220,7 @@ async fn active_session(
                         None => ActiveSessionIteration::outputs(Vec::new()),
                     }
                 }
-                _ = sleep_until_deadline(video_deadline) => {
+                _ = sleep_until_deadline(video_deadline), if pending_desktop.is_none() => {
                     // Due video pictures are composited below.
                     ActiveSessionIteration::outputs(Vec::new())
                 }
@@ -7225,12 +7317,14 @@ async fn active_session(
         }
 
         #[cfg(feature = "video")]
-        if crate::video::present(
-            &mut active_stage,
-            &mut image,
-            &mut iteration.outputs,
-            &mut iteration.dvc_batch,
-        )? {
+        if pending_desktop.is_none()
+            && crate::video::present(
+                &mut active_stage,
+                &mut image,
+                &mut iteration.outputs,
+                &mut iteration.dvc_batch,
+            )?
+        {
             // A tunneled request's reply route does not apply to the video notifications.
             iteration.reply_tunnel = None;
         }
@@ -7474,7 +7568,21 @@ async fn active_session(
                         } else if desktop_damage_regions.is_empty() {
                             desktop_damage_regions.push(region);
                         }
-                        if !send_desktop_updates(
+                        if graceful_shutdown_sent {
+                            continue;
+                        }
+                        if responsive_desktop_output {
+                            if pending_desktop.is_some() {
+                                return Err(ironrdp_session::general_err!(
+                                    "desktop changed before its submission completed"
+                                ));
+                            }
+                            pending_desktop = Some(PendingDesktopSubmission::new(
+                                &image,
+                                &desktop_damage_regions,
+                                output_event_sender.desktop_chunk_bytes(),
+                            )?);
+                        } else if !send_desktop_updates(
                             output_event_sender,
                             close_receiver,
                             &image,
@@ -9211,6 +9319,125 @@ mod tests {
         assert_eq!(received_cookie, Some(cookie));
         assert_eq!(reconnect_attempt, 0);
         assert!(status.auto_reconnect_cookie_available.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn active_session_sends_input_and_closes_while_consumer_retains_pixel_budget() {
+        Box::pin(assert_responsive_budgeted_session(false)).await;
+    }
+
+    #[tokio::test]
+    async fn active_session_reads_graceful_close_ack_while_pixel_budget_is_retained() {
+        Box::pin(assert_responsive_budgeted_session(true)).await;
+    }
+
+    async fn assert_responsive_budgeted_session(graceful: bool) {
+        // oracle: Display backpressure must not delay key release or cancellation.
+        use core::num::NonZeroU32;
+        use ironrdp_core::encode_vec as encode_input;
+        use ironrdp_svc::StaticChannelSet as EmptyStaticChannels;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let mut config = test_config_builder().build().unwrap();
+        config.connector.desktop_size.width = 1;
+        config.connector.desktop_size.height = 2;
+        let result = ConnectionResult {
+            pending_session_info: Default::default(),
+            io_channel_id: 1003,
+            user_channel_id: 1002,
+            message_channel_id: None,
+            share_id: 1,
+            static_channels: EmptyStaticChannels::new(),
+            desktop_size: config.connector.desktop_size,
+            input_flags: InputFlags::empty(),
+            enable_server_pointer: false,
+            pointer_software_rendering: false,
+            refresh_rect_support: false,
+            suppress_output_support: false,
+            window_support_level: None,
+            monitor_layout: None,
+            network_characteristics: None,
+            activation_factory: ironrdp_connector::connection_activation::ConnectionActivationFactory::new(
+                config.connector,
+                1003,
+                1002,
+            ),
+            compression_type: None,
+            server_rdp_version: ironrdp_pdu::gcc::RdpVersion::V5_PLUS,
+        };
+        let (stream, mut server) = tokio::io::duplex(65536);
+        let framed: UpgradedFramed = ironrdp_tokio::TokioFramed::new(Box::new(stream));
+        let (sender, mut receiver) =
+            crate::output_channel::output_channel_with_pixel_budget(8, NonZeroU32::new(4).unwrap());
+        let (input_tx, mut input_rx) = mpsc::channel(8);
+        let (_clipboard_tx, mut clipboard_rx) = mpsc::unbounded_channel();
+        let (close_tx, mut close_rx) = watch::channel(false);
+        let (graceful_tx, mut graceful_rx) = watch::channel(false);
+        let mut cookie = None;
+        let mut reconnect = 0;
+        let status = SessionStatus::default();
+        let session = Box::pin(active_session(
+            framed,
+            result,
+            UdpTunnel::default(),
+            None,
+            &sender,
+            true,
+            true,
+            &mut input_rx,
+            &mut clipboard_rx,
+            &mut close_rx,
+            &mut graceful_rx,
+            None,
+            None,
+            &mut cookie,
+            &mut reconnect,
+            &status,
+            #[cfg(feature = "telemetry")]
+            Instant::now(),
+        ));
+        let consumer = async {
+            input_tx.send(RdpInputEvent::RequestFullFrame).await.unwrap();
+            let first = loop {
+                match receiver.recv().await {
+                    Some(RdpOutputEvent::DesktopUpdate(update)) => break update,
+                    Some(RdpOutputEvent::RdpeiInputState(_)) => {}
+                    other => panic!("expected first stripe, received {other:?}"),
+                }
+            };
+            assert_eq!(first.region().top, 0);
+            assert_eq!(first.region().bottom, 0);
+            assert_eq!(sender.pixel_bytes_in_use(), 4);
+            let released_key = FastPathInputEvent::KeyboardEvent(KeyboardFlags::RELEASE, 0x1e);
+            input_tx
+                .send(RdpInputEvent::FastPath([released_key].into_iter().collect()))
+                .await
+                .unwrap();
+            let expected =
+                encode_input(&ironrdp_pdu::input::fast_path::FastPathInput::new(vec![released_key]).unwrap()).unwrap();
+            let mut actual = vec![0; expected.len()];
+            server.read_exact(&mut actual).await.unwrap();
+            assert_eq!(actual, expected);
+            if graceful {
+                graceful_tx.send(true).unwrap();
+                let mut shutdown = [0u8; 256];
+                assert!(server.read(&mut shutdown).await.unwrap() > 0);
+                server.shutdown().await.unwrap();
+            } else {
+                close_tx.send(true).unwrap();
+            }
+            // Retain the first allocation until the active session has observed cancellation.
+            first
+        };
+        let first = tokio::time::timeout(Duration::from_secs(2), async {
+            let (result, first) = tokio::join!(session, consumer);
+            assert!(matches!(result.unwrap(), RdpControlFlow::TerminatedGracefully(_)));
+            first
+        })
+        .await
+        .expect("input and close must not wait for pixels");
+        assert_eq!(sender.pixel_bytes_in_use(), 4);
+        drop(first);
+        assert_eq!(sender.pixel_bytes_in_use(), 0);
     }
 
     fn test_config_builder() -> crate::config::ConfigBuilder {
