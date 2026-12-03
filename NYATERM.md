@@ -395,3 +395,106 @@ workspace formatting reports pre-existing wrapping in RDPDR Windows file handlin
 The separate gateway prerequisite uses `NegotiateConfig::new` for the pinned SSPI
 non-exhaustive configuration, preserving package selection. Validation:
 `cargo check -p ironrdp-mstsgu --features rustls` passed.
+
+## GNOME / FreeRDP enhanced redirection header compatibility
+
+FreeRDP writes enhanced server redirection through its ordinary Share Control
+header writer, setting the version bits to `0x10` rather than the zero required
+by MS-RDPBCGR 2.2.13.3.1. Accept either value only for ServerRedirect, preserving
+the body without shareId and the canonical zero-version encoder. Ordinary PDUs
+still require `0x10`; all other version values remain rejected.
+
+Reference: FreeRDP/FreeRDP `5993fc75de802cd12186db9bf3e04934c9fb1dfe`,
+`libfreerdp/core/peer.c` and `libfreerdp/core/rdp.c`. This prevents GNOME remote-login
+handover from failing with invalid pdu_version at offset 6. No helper IPC,
+credentials, certificate policy or persisted formats change.
+
+Windows validation: the FreeRDP-format regression reproduced that exact error
+before the fix and passed afterward. `cargo test -p ironrdp-testsuite-core --test
+integration_tests_core --locked` passed 3047 tests (5 ignored), including invalid
+version and truncated-body regressions. `cargo clippy -p ironrdp-pdu --all-targets
+--locked` passed with an existing warning. Both changed Rust files pass rustfmt
+checks. Live GNOME handover was verified with the version-set fix below.
+
+## GNOME RDSTLS encrypted redirection authentication
+
+GNOME remote login can send `LB_PASSWORD_IS_PK_ENCRYPTED` during handover.
+The client now requires RDSTLS for that hop and carries the encrypted blob
+unchanged in the password authentication request. TLS completes before the
+capabilities/request/result exchange; MCS starts only after authentication
+succeeds. The target certificate must exactly match the broker-provided DER
+certificate, and an embedder's rejection remains authoritative. Client Info
+contains neither the original password nor the encrypted redirection cookie.
+Other redirection hops retain the original NLA/TLS policy and relay rules.
+
+Reference: MS-RDPBCGR 2.2.13.1, 2.2.17.1, 2.2.17.2, 2.2.17.4 and 5.4.5.3.1.
+Credential lengths are checked before encoding and retained request buffers
+are zeroized. No persisted configuration or helper IPC contract changes.
+
+This path requires the rustls backend used by NyaTerm. Native TLS rejects
+certificate callbacks; RDCleanPath cannot enforce the target certificate and
+is rejected for RDSTLS. Smart-card, Remote Credential Guard and Entra modes
+are not combined with redirected RDSTLS password credentials. RDSTLS
+cookie-based automatic reconnection is not implemented by this patch.
+
+Windows validation: the GNOME encrypted-redirection regression failed with
+"encrypted for RDSTLS, which is not supported" before the change. The core
+suite passed 3055 tests (5 ignored), and the client suite passed 333 tests.
+Final focused runs passed 8 connector tests and 6 client/redirection tests,
+including fragmented TLS messages and the decoded MCS Connect Initial.
+Client/connector Clippy with NyaTerm's rustls/clipboard/rdpdr/smartcard/sound
+features passed with existing MSRV, unused-import/self and large-future
+warnings. Changed-file formatting and diff checks passed.
+CA-trusted mismatched-certificate handshake coverage remains unavailable.
+That case is checked explicitly after TLS and marked
+UNTESTED at that guard; loopback tests cover same-key/different-certificate
+rejection and embedder rejection. Inbound RDSTLS messages are bounded and
+property-tested; the connector is outside the protocol fuzzing harness.
+
+## FreeRDP RDSTLS version sets
+
+FreeRDP 3.32.1 advertises RDSTLS versions 1 and 2 with a supported-version
+mask of `0x0003`. Accept that mask when version 1 is present, ignoring other
+version bits, while retaining the strict eight-byte message and version 1
+header. Password authentication still uses version 1, with unchanged target
+certificate binding and authentication-result validation.
+
+Reference: FreeRDP/FreeRDP `bf217a504e54cc719880c228e82353382cd7d4fa`,
+`libfreerdp/core/rdstls.c`. This fixes rejection during GNOME 50.2 handover.
+No persisted formats or helper IPC contracts change.
+
+Windows validation: the `0x0003` regression failed before the change. The
+core suite passed 3056 tests (5 ignored); the final focused RDSTLS suite
+passed 10 tests, including unsupported masks, unknown bits, truncated and
+oversized messages, failed authentication and credential redaction.
+
+Live validation on November 27, 2026: the Windows NyaTerm helper connected
+to Ubuntu with GNOME Remote Desktop 50.2 and FreeRDP 3.32.1. RDSTLS handover
+completed and desktop frames arrived; the user confirmed the connection.
+
+
+## Byte-budgeted decoded desktop output
+
+`output_channel_with_pixel_budget` optionally caps decoded desktop output by
+bytes instead of relying only on event count. Desktop packing reserves an output
+slot and pixel lease before allocating, splits large updates into whole-row
+regions of at most 4 MiB, and retains the reservation after dequeueing. Consumers
+use `DesktopUpdate::into_parts_with_lease` to carry accounting through conversion,
+queueing and actual output writes. Shared leases do not clone pixel allocations;
+`DesktopUpdate` remains non-Clone. Aggregate snapshots expose current/peak
+reserved bytes and blocked waits without recording session contents.
+
+NyaTerm's helper uses a 64 MiB output budget, one conversion scratch allocation
+of at most 4 MiB, and a 256 KiB stdout buffer. This is not a process-RSS bound:
+the decoder's retained framebuffer, graphics caches and OS buffers are separate.
+The old output-channel and desktop-parts APIs remain available; legacy
+`into_parts` deliberately detaches accounting. Latest-only full-image delivery,
+RDP wire data, helper IPC and persisted formats are unchanged.
+
+Linux validation: `cargo test -p ironrdp-testsuite-extra --locked --test
+integration_tests_extra client::output_channel` passed 13 tests, covering
+retained/downstream lease ownership, clone ownership, peak/wait accounting,
+cancellation, closed consumers and existing drop policies. The NyaTerm helper
+using this local fork passed 108 unit and 12 lifecycle tests, including lease
+retention through buffered stdout flush and write failure. Live Windows/macOS
+sessions and GPU/display performance were not measured in this environment.

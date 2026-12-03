@@ -10,7 +10,7 @@
 //! the classification without the consumer needing to know which underlying
 //! channel a given event arrived on.
 
-use core::num::NonZeroU16;
+use core::num::{NonZeroU16, NonZeroU32};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -18,6 +18,10 @@ use ironrdp_graphics::pointer::DecodedPointer;
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::rdp::RdpOutputEvent;
+
+mod pixels;
+use pixels::PixelBudget;
+pub use pixels::{OutputPixelBudgetSnapshot, OutputPixelLease};
 
 /// How an [`RdpOutputEvent`] should be queued when the consumer can't keep up.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -276,6 +280,7 @@ impl TeamsVideoSink {
 /// [`RdpOutputEvent::drop_policy`].
 #[derive(Clone)]
 pub struct OutputEventSender {
+    pixel_budget: Option<PixelBudget>,
     must_deliver: mpsc::Sender<RdpOutputEvent>,
     latest: Arc<LatestSlots>,
     #[cfg(feature = "teams-webrtc")]
@@ -306,6 +311,7 @@ pub fn output_channel(capacity: usize) -> (OutputEventSender, OutputEventReceive
     let teams_video = Arc::new(TeamsVideoQueue::default());
 
     let sender = OutputEventSender {
+        pixel_budget: None,
         must_deliver: must_deliver_tx,
         latest: Arc::clone(&latest),
         #[cfg(feature = "teams-webrtc")]
@@ -319,6 +325,36 @@ pub fn output_channel(capacity: usize) -> (OutputEventSender, OutputEventReceive
         teams_video,
     };
     (sender, receiver)
+}
+
+/// Creates an ordered output channel with a decoded-pixel budget.
+/// Desktop submissions reserve their pixels before packing and split into at most four MiB regions.
+/// Leases remain charged after dequeueing, until the consumer drops them.
+/// Consumers that move pixels out of an update must keep its `into_parts_with_lease` reservation.
+/// The budget must fit one whole desktop row; externally supplied updates must fit the whole budget.
+/// This bounds queued desktop output, not the decoder's retained framebuffer or conversion scratch.
+/// Existing unbudgeted channels and latest-only full-image delivery are unchanged.
+pub fn output_channel_with_pixel_budget(
+    capacity: usize,
+    pixel_bytes: NonZeroU32,
+) -> (OutputEventSender, OutputEventReceiver) {
+    let (mut sender, receiver) = output_channel(capacity);
+    sender.pixel_budget = Some(PixelBudget::new(pixel_bytes));
+    (sender, receiver)
+}
+
+pub(crate) struct DesktopOutputPermit {
+    slot: mpsc::OwnedPermit<RdpOutputEvent>,
+    pub(crate) pixels: Option<OutputPixelLease>,
+}
+
+impl DesktopOutputPermit {
+    pub(crate) fn send(self, mut event: RdpOutputEvent) {
+        if let RdpOutputEvent::DesktopUpdate(update) = &mut event {
+            update.pixel_lease = self.pixels;
+        }
+        self.slot.send(event);
+    }
 }
 
 impl OutputEventSender {
@@ -354,6 +390,61 @@ impl OutputEventSender {
         if crate::teams::overlay::ends_session(event) {
             self.teams_video.state().retire();
         }
+    /// Pixel bytes retained by this channel and its consumers, or zero without a budget.
+    }
+
+    pub fn pixel_bytes_in_use(&self) -> usize {
+        self.pixel_budget_snapshot().current_bytes
+    }
+
+    /// Aggregate current and peak bytes and waits for this decoded-output budget.
+    pub fn pixel_budget_snapshot(&self) -> OutputPixelBudgetSnapshot {
+        self.pixel_budget
+            .as_ref()
+            .map_or_else(OutputPixelBudgetSnapshot::default, PixelBudget::snapshot)
+    }
+
+    pub(crate) fn desktop_chunk_bytes(&self) -> usize {
+        self.pixel_budget
+            .as_ref()
+            .map_or(128 * 1024 * 1024, |budget| budget.limit().min(4 * 1024 * 1024))
+    }
+
+    pub(crate) fn has_pixel_budget(&self) -> bool {
+        self.pixel_budget.is_some()
+    }
+
+    pub(crate) async fn reserve_desktop_output(&self, bytes: usize) -> Option<DesktopOutputPermit> {
+        let slot = self.must_deliver.clone().reserve_owned().await.ok()?;
+        let pixels = self.reserve_pixels(bytes).await?;
+        Some(DesktopOutputPermit { slot, pixels })
+    }
+
+    async fn reserve_pixels(&self, bytes: usize) -> Option<Option<OutputPixelLease>> {
+        let Some(budget) = &self.pixel_budget else {
+            return Some(None);
+        };
+        tokio::select! {
+            lease = budget.reserve(bytes) => lease.map(Some),
+            _ = self.must_deliver.closed() => None,
+        }
+    }
+
+    async fn charge_pixels(
+        &self,
+        mut event: RdpOutputEvent,
+    ) -> Result<RdpOutputEvent, mpsc::error::SendError<RdpOutputEvent>> {
+        if let RdpOutputEvent::DesktopUpdate(update) = &mut event {
+            if let Some(budget) = &self.pixel_budget {
+                if update.pixel_lease.as_ref().is_none_or(|lease| !budget.owns(lease)) {
+                    let Some(lease) = self.reserve_pixels(update.buffer().len().saturating_mul(4)).await else {
+                        return Err(mpsc::error::SendError(event));
+                    };
+                    update.pixel_lease = lease;
+                }
+            }
+        }
+        Ok(event)
     }
 
     /// Sends `event`, blocking only if its policy is [`DropPolicy::MustDeliver`]
@@ -361,6 +452,7 @@ impl OutputEventSender {
     pub async fn send(&self, event: RdpOutputEvent) -> Result<(), mpsc::error::SendError<RdpOutputEvent>> {
         match Self::split(event) {
             Ok(must_deliver) => {
+                let must_deliver = self.charge_pixels(must_deliver).await?;
                 let permit = match self.must_deliver.reserve().await {
                     Ok(permit) => permit,
                     Err(_) => return Err(mpsc::error::SendError(must_deliver)),
@@ -387,14 +479,7 @@ impl OutputEventSender {
         match Self::split(event) {
             Ok(must_deliver) => {
                 tokio::select! {
-                    permit = self.must_deliver.reserve() => match permit {
-                        Ok(permit) => {
-                            self.invalidate_latest_for(&must_deliver);
-                            permit.send(must_deliver);
-                            Ok(true)
-                        }
-                        Err(_) => Err(mpsc::error::SendError(must_deliver)),
-                    },
+                    result = self.send(must_deliver) => result.map(|()| true),
                     _ = close_receiver.changed() => Ok(false),
                 }
             }
@@ -434,7 +519,28 @@ impl OutputEventSender {
                 return Ok(true);
             };
             match Self::split(event) {
-                Ok(must_deliver) => {
+                Ok(mut must_deliver) => {
+                    // Reserve before moving the event so cancellation can put it back unchanged.
+                    if let RdpOutputEvent::DesktopUpdate(update) = &mut must_deliver {
+                        let needs_lease = self
+                            .pixel_budget
+                            .as_ref()
+                            .is_some_and(|budget| update.pixel_lease.as_ref().is_none_or(|lease| !budget.owns(lease)));
+                        if needs_lease {
+                            tokio::select! {
+                                lease = self.reserve_pixels(update.buffer().len().saturating_mul(4)) => {
+                                    match lease {
+                                        Some(lease) => update.pixel_lease = lease,
+                                        None => return Err(mpsc::error::SendError(must_deliver)),
+                                    }
+                                }
+                                _ = close_receiver.changed() => {
+                                    self.deferred.lock().expect("not poisoned").push_front(must_deliver);
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                    }
                     // Waiting for a permit rather than inside `send` keeps the event if the close wins.
                     tokio::select! {
                         permit = self.must_deliver.reserve() => match permit {
@@ -471,15 +577,27 @@ impl OutputEventSender {
     /// succeed.
     pub fn try_send(&self, event: RdpOutputEvent) -> Result<(), mpsc::error::TrySendError<RdpOutputEvent>> {
         match Self::split(event) {
-            Ok(must_deliver) => match self.must_deliver.try_reserve() {
-                Ok(permit) => {
-                    self.invalidate_latest_for(&must_deliver);
-                    permit.send(must_deliver);
-                    Ok(())
+            Ok(mut event) => {
+                if let RdpOutputEvent::DesktopUpdate(update) = &mut event {
+                    if let Some(budget) = &self.pixel_budget {
+                        if update.pixel_lease.as_ref().is_none_or(|lease| !budget.owns(lease)) {
+                            let Some(lease) = budget.try_reserve(update.buffer().len().saturating_mul(4)) else {
+                                return Err(mpsc::error::TrySendError::Full(event));
+                            };
+                            update.pixel_lease = Some(lease);
+                        }
+                    }
                 }
-                Err(mpsc::error::TrySendError::Full(())) => Err(mpsc::error::TrySendError::Full(must_deliver)),
-                Err(mpsc::error::TrySendError::Closed(())) => Err(mpsc::error::TrySendError::Closed(must_deliver)),
-            },
+                match self.must_deliver.try_reserve() {
+                    Ok(permit) => {
+                        self.invalidate_latest_for(&event);
+                        permit.send(event);
+                        Ok(())
+                    }
+                    Err(mpsc::error::TrySendError::Full(())) => Err(mpsc::error::TrySendError::Full(event)),
+                    Err(mpsc::error::TrySendError::Closed(())) => Err(mpsc::error::TrySendError::Closed(event)),
+                }
+            }
             Err(latest) => {
                 self.send_latest(latest);
                 Ok(())

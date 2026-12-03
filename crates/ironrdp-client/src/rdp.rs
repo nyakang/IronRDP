@@ -451,6 +451,8 @@ pub struct DesktopUpdate {
     width: NonZeroU16,
     height: NonZeroU16,
     region: InclusiveRectangle,
+    // Fields drop in declaration order: return capacity after releasing the allocation.
+    pub(crate) pixel_lease: Option<crate::output_channel::OutputPixelLease>,
 }
 
 impl DesktopUpdate {
@@ -464,6 +466,7 @@ impl DesktopUpdate {
         }
         let pixel_count = usize::from(region_width).checked_mul(usize::from(region_height))?;
         (buffer.len() == pixel_count).then_some(Self {
+            pixel_lease: None,
             buffer,
             width,
             height,
@@ -492,8 +495,24 @@ impl DesktopUpdate {
     }
 
     /// Decomposes the update into its packed pixels, framebuffer extent, and region.
+    /// Detaches the pixels from any output budget. Budgeted consumers should use
+    /// [`Self::into_parts_with_lease`] to retain accounting through downstream ownership.
     pub fn into_parts(self) -> (Vec<u32>, NonZeroU16, NonZeroU16, InclusiveRectangle) {
         (self.buffer, self.width, self.height, self.region)
+    }
+
+    /// Decomposes the pixels while retaining their budget through downstream processing.
+    /// Keep the returned lease until the pixels and any replacement allocation are released.
+    pub fn into_parts_with_lease(
+        self,
+    ) -> (
+        Vec<u32>,
+        NonZeroU16,
+        NonZeroU16,
+        InclusiveRectangle,
+        Option<crate::output_channel::OutputPixelLease>,
+    ) {
+        (self.buffer, self.width, self.height, self.region, self.pixel_lease)
     }
 }
 
@@ -6066,13 +6085,24 @@ async fn reconnect_after_resize_fallback(
 }
 
 // Bound each allocation while leaving room for downstream packet metadata.
+#[cfg(test)]
 const MAX_DESKTOP_UPDATE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_DESKTOP_UPDATE_REGIONS: usize = 64;
 
+#[cfg(test)]
 fn desktop_submission_regions(
     width: NonZeroU16,
     height: NonZeroU16,
     regions: &[InclusiveRectangle],
+) -> SessionResult<Vec<InclusiveRectangle>> {
+    desktop_submission_regions_with_limit(width, height, regions, MAX_DESKTOP_UPDATE_BYTES)
+}
+
+fn desktop_submission_regions_with_limit(
+    width: NonZeroU16,
+    height: NonZeroU16,
+    regions: &[InclusiveRectangle],
+    max_bytes: usize,
 ) -> SessionResult<Vec<InclusiveRectangle>> {
     let mut merged: Vec<InclusiveRectangle> = Vec::new();
     let mut full = false;
@@ -6124,8 +6154,10 @@ fn desktop_submission_regions(
     let mut stripes = Vec::new();
     for region in merged {
         let row_bytes = usize::from(region.right - region.left + 1) * 4;
-        let rows = u32::try_from(MAX_DESKTOP_UPDATE_BYTES / row_bytes)
-            .map_err(|_| ironrdp_session::general_err!("desktop stripe height overflow"))?;
+        let rows = u32::try_from(max_bytes / row_bytes)
+            .ok()
+            .filter(|rows| *rows != 0)
+            .ok_or_else(|| ironrdp_session::general_err!("desktop pixel budget is smaller than one row"))?;
         let mut top = u32::from(region.top);
         while top <= u32::from(region.bottom) {
             let bottom = (top + rows - 1).min(u32::from(region.bottom));
@@ -6153,23 +6185,22 @@ async fn send_desktop_updates(
     let width = NonZeroU16::new(image.width()).ok_or_else(|| ironrdp_session::general_err!("width is zero"))?;
     let height = NonZeroU16::new(image.height()).ok_or_else(|| ironrdp_session::general_err!("height is zero"))?;
     let packed_regions;
-    let regions = if complete {
-        packed_regions = desktop_submission_regions(width, height, regions)?;
+    let regions = if complete || output_event_sender.has_pixel_budget() {
+        packed_regions =
+            desktop_submission_regions_with_limit(width, height, regions, output_event_sender.desktop_chunk_bytes())?;
         packed_regions.as_slice()
     } else {
         regions
     };
     for region in regions {
+        let bytes = usize::from(region.right - region.left + 1) * usize::from(region.bottom - region.top + 1) * 4;
+        let permit = tokio::select! {
+            permit = output_event_sender.reserve_desktop_output(bytes) => permit,
+            _ = close_receiver.changed() => return Ok(false),
+        };
+        let Some(permit) = permit else { return Ok(false) };
         let update = pack_desktop_update(image, width, height, region.clone())?;
-        if !send_active_output_event(
-            output_event_sender,
-            RdpOutputEvent::DesktopUpdate(update),
-            close_receiver,
-        )
-        .await?
-        {
-            return Ok(false);
-        }
+        permit.send(RdpOutputEvent::DesktopUpdate(update));
     }
     if complete && !regions.is_empty() {
         return send_active_output_event(
@@ -8553,6 +8584,26 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn budgeted_maximum_desktop_uses_whole_row_four_mib_stripes() {
+        // oracle: 8192 rows at 32 KiB each need exactly 64 consecutive 128-row stripes.
+        let width = NonZeroU16::new(8192).unwrap();
+        let height = NonZeroU16::new(8192).unwrap();
+        let stripes = desktop_submission_regions_with_limit(
+            width,
+            height,
+            &[full_desktop_region(width, height)],
+            4 * 1024 * 1024,
+        )
+        .unwrap();
+        assert_eq!(stripes.len(), 64);
+        for (index, stripe) in stripes.iter().enumerate() {
+            assert_eq!(usize::from(stripe.top), index * 128);
+            assert_eq!(usize::from(stripe.bottom), (index + 1) * 128 - 1);
+            assert_eq!((stripe.left, stripe.right), (0, 8191));
+        }
     }
 
     // oracle: more than 64 disjoint regions use one full update to bound downstream upload work.

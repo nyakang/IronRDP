@@ -369,3 +369,137 @@ async fn connection_boundary_drops_stale_pointer_appearance_and_keeps_subsequent
         "channel must close without delivering stale pointer appearances"
     );
 }
+
+#[tokio::test]
+async fn pixel_budget_follows_dequeued_pixels_and_downstream_ownership() {
+    // oracle: A decoded allocation remains charged until its downstream consumer releases it.
+    use core::num::NonZeroU32;
+    use ironrdp_client::output_channel::output_channel_with_pixel_budget;
+    let (sender, mut receiver) = output_channel_with_pixel_budget(8, NonZeroU32::new(8).unwrap());
+    let update = || {
+        RdpOutputEvent::DesktopUpdate(
+            DesktopUpdate::new(
+                vec![0; 2],
+                NonZeroU16::new(2).unwrap(),
+                NonZeroU16::new(1).unwrap(),
+                InclusiveRectangle {
+                    left: 0,
+                    top: 0,
+                    right: 1,
+                    bottom: 0,
+                },
+            )
+            .unwrap(),
+        )
+    };
+    sender.send(update()).await.unwrap();
+    let Some(RdpOutputEvent::DesktopUpdate(received)) = receiver.recv().await else {
+        panic!("desktop")
+    };
+    let (pixels, _, _, _, lease) = received.into_parts_with_lease();
+    assert_eq!(sender.pixel_bytes_in_use(), 8);
+    let waiting = sender.send(update());
+    tokio::pin!(waiting);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut waiting)
+            .await
+            .is_err()
+    );
+    let metrics = sender.pixel_budget_snapshot();
+    assert_eq!(metrics.current_bytes, 8);
+    assert_eq!(metrics.peak_bytes, 8);
+    assert!(metrics.blocked_waits >= 1);
+    let last_owner = lease.clone();
+    drop(pixels);
+    drop(lease);
+    assert_eq!(sender.pixel_bytes_in_use(), 8);
+    drop(last_owner);
+    tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(receiver);
+    assert_eq!(sender.pixel_bytes_in_use(), 0);
+}
+
+#[tokio::test]
+async fn pixel_budget_wait_is_cancelled_without_dropping_prior_deltas() {
+    // oracle: Cancellation releases only the unsent update and never fabricates a completion.
+    use core::num::NonZeroU32;
+    use ironrdp_client::output_channel::output_channel_with_pixel_budget;
+    let (sender, mut receiver) = output_channel_with_pixel_budget(8, NonZeroU32::new(4).unwrap());
+    let update = || {
+        RdpOutputEvent::DesktopUpdate(
+            DesktopUpdate::new(
+                vec![7],
+                NonZeroU16::new(1).unwrap(),
+                NonZeroU16::new(1).unwrap(),
+                InclusiveRectangle {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+            )
+            .unwrap(),
+        )
+    };
+    sender.send(update()).await.unwrap();
+    let (close, mut closing) = tokio::sync::watch::channel(false);
+    let sending = sender.send_cancellable(update(), &mut closing);
+    tokio::pin!(sending);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut sending)
+            .await
+            .is_err()
+    );
+    close.send(true).unwrap();
+    assert!(
+        !tokio::time::timeout(Duration::from_secs(1), sending)
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    let Some(RdpOutputEvent::DesktopUpdate(first)) = receiver.recv().await else {
+        panic!("first delta")
+    };
+    assert_eq!(first.buffer(), &[7]);
+    assert_eq!(sender.pixel_bytes_in_use(), 4);
+    drop(first);
+    assert_eq!(sender.pixel_bytes_in_use(), 0);
+}
+
+#[tokio::test]
+async fn closed_receiver_releases_producers_waiting_for_pixel_budget() {
+    // oracle: Closing the consumer must unblock all reservations even while another consumer owns pixels.
+    use core::num::NonZeroU32;
+    use ironrdp_client::output_channel::output_channel_with_pixel_budget;
+    let (sender, mut receiver) = output_channel_with_pixel_budget(8, NonZeroU32::new(4).unwrap());
+    let update = || {
+        RdpOutputEvent::DesktopUpdate(
+            DesktopUpdate::new(
+                vec![0],
+                NonZeroU16::new(1).unwrap(),
+                NonZeroU16::new(1).unwrap(),
+                InclusiveRectangle {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+            )
+            .unwrap(),
+        )
+    };
+    sender.send(update()).await.unwrap();
+    let held = receiver.recv().await.unwrap();
+    drop(receiver);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), sender.send(update()))
+            .await
+            .unwrap()
+            .is_err()
+    );
+    drop(held);
+    assert_eq!(sender.pixel_bytes_in_use(), 0);
+}
