@@ -4293,10 +4293,10 @@ async fn tcp_connect_destination(config: &Config) -> ConnectorResult<TcpStream> 
             .await
             .map_err(|e| ironrdp_connector::custom_err!("TCP proxy authentication", e))?;
         return Ok(stream);
-        #[cfg(feature = "remote-assistance")]
-        if let (None, Some(assistance)) = (&config.redirection, &config.remote_assistance) {
-            return connect_remote_assistance(assistance.addresses(), config.tcp_connect_attempt_timeout).await;
-        }
+    }
+    #[cfg(feature = "remote-assistance")]
+    if let (None, Some(assistance)) = (&config.redirection, &config.remote_assistance) {
+        return connect_remote_assistance(assistance.addresses(), config.tcp_connect_attempt_timeout).await;
     }
 
     let port = config.destination.port();

@@ -251,9 +251,7 @@ impl Sequence for ConnectionFinalizationSequence {
                         | ShareDataPdu::Pointer(_)
                         | ShareDataPdu::PlaySound(_)
                         | ShareDataPdu::Compressed {
-                            pdu_type: ShareDataPduType::Update
-                            | ShareDataPduType::Pointer
-                            | ShareDataPduType::PlaySound,
+                            pdu_type: ShareDataPduType::Update | ShareDataPduType::Pointer | ShareDataPduType::PlaySound,
                             ..
                         } => {
                             // Some servers (e.g. xrdp) start sending graphics
@@ -287,7 +285,10 @@ impl Sequence for ConnectionFinalizationSequence {
                             // All PDU emitted for a dynamic desktop resize;
                             // aborting the whole session on them is neither
                             // required by the protocol nor interoperable.
-                            warn!(pdu = pdu.as_short_name(), "Ignoring unexpected PDU during connection finalization");
+                            warn!(
+                                pdu = pdu.as_short_name(),
+                                "Ignoring unexpected PDU during connection finalization"
+                            );
                             ConnectionFinalizationState::WaitForResponse
                         }
                     };

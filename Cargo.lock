@@ -3170,6 +3170,7 @@ dependencies = [
  "ironrdp-rdpear",
  "ironrdp-rdpsec",
  "ironrdp-svc",
+ "picky",
  "picky-asn1-der",
  "picky-asn1-x509",
  "picky-krb",
@@ -5863,9 +5864,8 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "picky"
-version = "7.0.0-rc.31"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4b68e625464f8515cc815801b1e3d1c35508cb3075cac16826ef8d676db021e0"
+version = "7.0.1"
+source = "git+https://github.com/nyakang/picky-rs?rev=ded0c69de866e0274c16504080c59deb5820331b#ded0c69de866e0274c16504080c59deb5820331b"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm 0.11.1",
@@ -5908,8 +5908,7 @@ dependencies = [
 [[package]]
 name = "picky-asn1"
 version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be2bc80f5088f76b65da5dfde2630eb6162eb484b6dac3118e5ac67743623a77"
+source = "git+https://github.com/nyakang/picky-rs?rev=ded0c69de866e0274c16504080c59deb5820331b#ded0c69de866e0274c16504080c59deb5820331b"
 dependencies = [
  "oid",
  "serde",
@@ -5921,8 +5920,7 @@ dependencies = [
 [[package]]
 name = "picky-asn1-der"
 version = "0.5.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b55ef3db66d1c7f6b0c544fb1a3dcf31d39e72e6c1c8c7e8fe212cf03f1b9254"
+source = "git+https://github.com/nyakang/picky-rs?rev=ded0c69de866e0274c16504080c59deb5820331b#ded0c69de866e0274c16504080c59deb5820331b"
 dependencies = [
  "picky-asn1",
  "serde",
@@ -5933,8 +5931,7 @@ dependencies = [
 [[package]]
 name = "picky-asn1-x509"
 version = "0.16.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d42e497d02f9d756f2cf03d21200a60287f0ad82d8a179c255c3a43314a46899"
+source = "git+https://github.com/nyakang/picky-rs?rev=ded0c69de866e0274c16504080c59deb5820331b#ded0c69de866e0274c16504080c59deb5820331b"
 dependencies = [
  "base64 0.23.1",
  "crypto-bigint",
@@ -7751,8 +7748,7 @@ checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 [[package]]
 name = "sspi"
 version = "0.24.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e20b6d9616102a3b3359890dd1ecc76960e0e659549e74d8a14ee3b0a26c59d"
+source = "git+https://github.com/nyakang/sspi-rs?rev=5529a05500f9aff7bedc2f7b2372f092a9ff0c8d#5529a05500f9aff7bedc2f7b2372f092a9ff0c8d"
 dependencies = [
  "async-dnssd",
  "async-recursion",
@@ -9550,8 +9546,7 @@ dependencies = [
 [[package]]
 name = "winscard"
 version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75f3d016e012991e3ce816ad2fe8bae5dc5787879f684792d65d084d86cd41c4"
+source = "git+https://github.com/nyakang/sspi-rs?rev=5529a05500f9aff7bedc2f7b2372f092a9ff0c8d#5529a05500f9aff7bedc2f7b2372f092a9ff0c8d"
 dependencies = [
  "bitflags 2.13.2",
  "crypto-bigint",

@@ -389,10 +389,9 @@ impl OutputEventSender {
         #[cfg(feature = "teams-webrtc")]
         if crate::teams::overlay::ends_session(event) {
             self.teams_video.state().retire();
-    /// Pixel bytes retained by this channel and its consumers, or zero without a budget.
+        }
     }
     /// Pixel bytes retained by this channel and its consumers, or zero without a budget.
-
     pub fn pixel_bytes_in_use(&self) -> usize {
         self.pixel_budget_snapshot().current_bytes
     }

@@ -603,7 +603,8 @@ fn output_pdus_during_finalization_are_ignored_until_font_map() {
 }
 
 #[test]
-fn demand_active_after_deactivate_all_transitions_to_connection_finalization() {    let config = test_config();
+fn demand_active_after_deactivate_all_transitions_to_connection_finalization() {
+    let config = test_config();
     let mut seq = ConnectionActivationSequence::new(config, IO_CHANNEL_ID, USER_CHANNEL_ID);
     let mut output = WriteBuf::new();
 

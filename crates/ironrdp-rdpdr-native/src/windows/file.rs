@@ -289,8 +289,7 @@ pub(super) fn create_inner(
         // redirector contract; forwarding them to NtCreateFile (with
         // OBJ_DONT_REPARSE and a synchronous directory handle) can fail the
         // open, so strip them before the native call.
-        create_options: (req.create_options.bits() & !NATIVE_OPEN_IGNORED_OPTIONS)
-            | FILE_SYNCHRONOUS_IO_NONALERT,
+        create_options: (req.create_options.bits() & !NATIVE_OPEN_IGNORED_OPTIONS) | FILE_SYNCHRONOUS_IO_NONALERT,
     };
     let _security_privilege = security::enable_for_access_system_security(req.desired_access.bits())?;
     let reservation = backend

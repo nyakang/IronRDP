@@ -39,7 +39,7 @@ tracing = { version = "0.1", features = ["log"] }
 picky-asn1-der = "0.5.7"
 picky-asn1-x509 = "0.16"
 picky-krb = "0.13"
-picky = "=7.0.1" # FIXME: We are pinning with = because the candidate version number counts as the minor number by Cargo, and will be automatically bumped in the Cargo.lock.
+picky = "=7.0.1"
 serde_json = "1.0.50"
 zeroize = "1"
 # Not used directly: `sspi` 0.24.0 requires `hickory-resolver = "0.25"` but needs 0.25.2 (`ResolverBuilder::with_options`).
