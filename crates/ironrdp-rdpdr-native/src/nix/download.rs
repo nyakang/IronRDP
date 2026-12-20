@@ -291,7 +291,9 @@ pub(super) fn remove_owned(root: &Root, path: &RelativePath, identity: FileIdent
 
 #[cfg(target_os = "linux")]
 fn rename_exclusive(parent: BorrowedFd<'_>, from: &str, to: &str) -> nix::Result<()> {
-    nix::fcntl::renameat2(parent, from, parent, to, nix::fcntl::RenameFlags::RENAME_NOREPLACE)
+    // nix exposes renameat2 only on glibc. Keep the atomic no-replace operation on musl too.
+    rustix::fs::renameat_with(parent, from, parent, to, rustix::fs::RenameFlags::NOREPLACE)
+        .map_err(|error| Errno::from_raw(error.raw_os_error()))
 }
 
 #[cfg(target_os = "macos")]

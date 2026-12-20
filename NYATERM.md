@@ -531,3 +531,10 @@ The download-only drive still called the removed open_file function.
 FileHandle::open_child now passes the same final_file_object_attributes
 as other relative file opens, preserving the reparse-point policy.
 Validated on Linux with cargo +stable check -p ironrdp-rdpdr-native --target x86_64-pc-windows-gnu --tests.
+
+## Linux download publication on musl (2026-12-20)
+
+nix 0.31 omits renameat2 on musl. Use rustix renameat_with and NOREPLACE
+on Linux to preserve atomic collision handling without a check-then-rename
+fallback. All 175 nix_backend tests passed on x86_64-unknown-linux-musl,
+including download_sink_publication_never_replaces_a_racing_destination.
