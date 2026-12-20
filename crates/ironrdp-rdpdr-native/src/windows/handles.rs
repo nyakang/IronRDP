@@ -309,7 +309,12 @@ impl FileHandle {
 
     pub(crate) fn open_child(&self, name: &str, options: FileOpenOptions) -> Result<(Self, usize), OpenFileError> {
         let mut name = name.encode_utf16().collect::<Vec<_>>();
-        open_file(self.0, &mut name, options)
+        open_file_with_attributes(
+            self.0,
+            &mut name,
+            options,
+            final_file_object_attributes(options.create_options),
+        )
     }
 
     /// Duplicates this process-local handle for a deferred worker.

@@ -524,3 +524,10 @@ unmeasured here; no wire, helper IPC, settings or credential contracts change.
 `cargo clippy -p ironrdp-client --all-targets --features
 rustls,clipboard,udp,rdpdr --locked` passed with existing MSRV, unused-self and
 unrelated large-future warnings. Changed-file formatting and diff checks passed.
+
+## Windows child file opens (2026-12-20)
+
+The download-only drive still called the removed open_file function.
+FileHandle::open_child now passes the same final_file_object_attributes
+as other relative file opens, preserving the reparse-point policy.
+Validated on Linux with cargo +stable check -p ironrdp-rdpdr-native --target x86_64-pc-windows-gnu --tests.
