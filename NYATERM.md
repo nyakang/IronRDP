@@ -538,3 +538,12 @@ nix 0.31 omits renameat2 on musl. Use rustix renameat_with and NOREPLACE
 on Linux to preserve atomic collision handling without a check-then-rename
 fallback. All 175 nix_backend tests passed on x86_64-unknown-linux-musl,
 including download_sink_publication_never_replaces_a_racing_destination.
+
+## 2026-12-26 upstream synchronization
+
+Branch nyaterm follows upstream 148a65df2f089d6ee436b2519f02b5dbb81ea157.
+Previous head c84db4a6faddfc908fa0ba10319857229ae39f9b is retained at backup/nyaterm-sync-20261226-c84db4a6fadd.
+
+Preserve early session notifications, connector, client and RDPDR behavior and use the synchronized SSPI fork at 7f3ebc9f.
+
+Validation on Linux x86_64 with Rust 1.94.1. 128 connector and 72 native RDPDR tests passed. Clippy passed for the client with rdpdr, rustls and clipboard, connector and native RDPDR libraries.
